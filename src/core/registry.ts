@@ -118,7 +118,7 @@ export function renderToolStub(tool: HostTool): string {
 }
 
 /** Counterexample pool for the import rule; filtered against what's importable. */
-const BLOCKED_EXAMPLES = ['time', 'random', 'collections', 'requests', 'numpy']
+const BLOCKED_EXAMPLES = ['time', 'random', 'collections', 'requests', 'numpy', 'subprocess', 'glob', 'difflib']
 
 /**
  * Ground rules for the model writing sandboxed Python, reflecting monty's
@@ -136,7 +136,9 @@ export function renderPythonToolRules(importableModules: string[]): string {
 - Imports: ONLY these modules exist: ${importableModules.join(', ')}. Anything else
   (e.g. ${blocked.join(', ')}) raises ModuleNotFoundError — there are no third-party
   packages.
-- Class definitions and match statements are not supported.
+- This is not full CPython. Class definitions, match statements, compile(),
+  pathlib glob/rglob, os.path, re.subn and callable re.sub are unavailable in the pinned interpreter.
+  Use the listed compatibility helpers or existing Pi tools; do not try to import or install subprocess or glob inside this sandbox.
 - Tool failures raise normal Python exceptions you can catch (e.g. ValueError,
   FileNotFoundError, OSError).`
 }

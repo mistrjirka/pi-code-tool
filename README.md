@@ -46,10 +46,24 @@ unless they set `autoApprove: true`. A denied call raises a catchable
 `{"resume": true}` continues at that call, including after a restart, and
 `{"abandon": true}` discards the remaining steps. Completed calls never repeat.
 
-Code is **statically type-checked before execution** (monty's bundled `ty`) against
-typed stubs of every host tool — wrong argument types, bad methods on tool results,
-and undefined names come back as compiler diagnostics *before any side effects run*,
-instead of as tracebacks after three tool calls already happened.
+Interactive cells use Python's dynamic types by default. Fresh or explicitly reset
+sessions preload `re`, `json`, `pathlib` (including `Path`), `os` and `math`,
+subject to the interpreter's actual capabilities. They also provide:
+
+- `re_subn(pattern, repl, text, count=0, flags=0)` and `re_sub(...)` for string
+  or callable regex replacements, using the sandbox's regex engine.
+- `path_glob(root, pattern)` for sorted Path results in the read-only mount
+  (supports `*`, `?`, `**`; no bracket classes).
+- `bash_result(command, ...)` through the same Pi bash permission checks,
+  returning structured output and exit status, even on nonzero exits.
+  Inspect `exit_code`; aborts, timeouts and policy failures still raise.
+
+Static checking remains opt-in via `typeCheck: true`, and saved tools must
+include their own imports for portable validation. Existing native checkpoints
+retain their original checker and helper set without replay; reset only when
+discarding the Python state is acceptable. A failed cell rolls back Python
+variables, not completed host actions. Syntax, sandbox enforcement and
+registered Pi tool validation still apply.
 
 ## Output and user steering
 
@@ -141,7 +155,7 @@ export default createPythonExtension({
   bridgePiTools: true,           // false: don't expose pi's read/grep/find/ls/bash/edit/write
   noBuiltins: false,             // true: skip read_file/list_files/http_get starter tools
   toolStore: '.pi/code-tools',   // false: disable save_tool/delete_tool/list/read helpers
-  typeCheck: true,               // false: skip the pre-execution type-check gate
+  typeCheck: false,              // true: opt into strict pre-execution checking
   autoApprove: false,            // true: run bash/edit/write without asking (headless automation)
   limits: { maxDurationSecs: 5, maxMemory: 64 * 1024 * 1024 },
   tools: [

@@ -23,6 +23,8 @@ interface SessionState {
 export interface SessionOptions extends CodeRunnerOptions {
   /** Maximum bytes in each native checkpoint. Default 64 MiB. */
   maxCheckpointBytes?: number
+  /** Exact previous runner contract, used only for native checkpoints created before an upgrade. */
+  previousRunner?: CodeRunnerOptions
 }
 
 const stateFailure = (error: string, aborted = false): RunResult => ({
@@ -40,6 +42,7 @@ const stateFailure = (error: string, aborted = false): RunResult => ({
  */
 export class Session {
   private readonly runner: CodeRunner
+  private readonly previousRunner?: CodeRunner
   private readonly maxCheckpointBytes: number
   private checkpoint: string | null = null
   private contract: string | null = null
@@ -50,6 +53,7 @@ export class Session {
 
   constructor(options: SessionOptions = {}) {
     this.runner = new CodeRunner(options)
+    this.previousRunner = options.previousRunner ? new CodeRunner(options.previousRunner) : undefined
     this.maxCheckpointBytes = options.maxCheckpointBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES
     if (!Number.isSafeInteger(this.maxCheckpointBytes) || this.maxCheckpointBytes < 1) {
       throw new Error('maxCheckpointBytes must be a positive safe integer')
@@ -134,7 +138,14 @@ export class Session {
             'or use reset=true to discard this Python state explicitly.', options.signal?.aborted)
         }
       }
-      const contract = this.runner.contract(options)
+      let runner = this.runner
+      let contract = runner.contract(options)
+      // Native dumps restore their own checker state. Never change that state or replay code.
+      if (this.contract !== null && contract !== this.contract &&
+          this.previousRunner?.contract(options) === this.contract) {
+        runner = this.previousRunner
+        contract = this.contract
+      }
       if (this.contract !== null && contract !== this.contract) {
         return stateFailure(
           'cannot safely restore this Python session after helper types, execution limits, ' +
@@ -149,8 +160,11 @@ export class Session {
         bytes: Buffer.from(serialized, 'base64'),
       } : undefined
 
-      const outcome = await this.runner.runCheckpoint(code, options, initial, this.maxCheckpointBytes)
+      const outcome = await runner.runCheckpoint(code, options, initial, this.maxCheckpointBytes)
       const result = outcome.result
+      if (runner === this.previousRunner && result.status === 'error' && result.errorKind === 'typing') {
+        result.error += '\nThis saved session uses the previous strict checker. Import in the same cell or use new variable names; reset=true discards its Python state and enables the new runtime.'
+      }
       if (result.status === 'ok') {
         if (outcome.checkpoint?.kind !== 'idle') throw new Error('Missing completed interpreter checkpoint')
         this.checkpoint = outcome.checkpoint.bytes.toString('base64')

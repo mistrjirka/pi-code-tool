@@ -17,6 +17,8 @@ import type { HostTool, HostToolParam } from '../core/types.js'
 
 interface PiToolResult {
   content: ({ type: string } & Record<string, unknown>)[]
+  structuredContent?: unknown
+  isError?: boolean
 }
 
 /** Structural types also allow this package to build against older Pi SDKs. */
@@ -88,18 +90,23 @@ export function createPiBridgeTools(cwd: string, options: BridgeOptions = {}): H
   return [
     ...readOnly.map((factory) => wrapPiTool(factory(cwd) as unknown as PiTool, false, options)),
     ...mutating.map((factory) => wrapPiTool(factory(cwd) as unknown as PiTool, gate, options)),
+    ...(options.exclude === 'bash' ? [] : [wrapPiTool(createBashTool(cwd) as unknown as PiTool, gate, options, true)]),
   ].filter((tool) => tool.name !== options.exclude)
 }
 
-function wrapPiTool(tool: PiTool, requiresApproval: boolean, options: BridgeOptions): HostTool {
+function wrapPiTool(tool: PiTool, requiresApproval: boolean, options: BridgeOptions, structured = false): HostTool {
   const currentTool = () => options.getContext?.()?.tools?.find((entry) => entry.name === tool.name) ?? tool
   let counter = 0
   return {
-    name: tool.name,
-    get description() { return firstSentences(currentTool().description) },
+    name: structured ? 'bash_result' : tool.name,
+    get description() { return structured
+      ? 'Execute bash once and return output and exit status, including nonzero exits. Permission, abort and timeout errors still raise.'
+      : firstSentences(currentTool().description) },
     get params() { return schemaToParams(currentTool().parameters) },
-    returns: 'str',
-    returnsDescription: piToolReturnsDescription(tool.name),
+    returns: structured ? 'dict' : 'str',
+    returnsDescription: structured
+      ? 'dict with output (combined stdout/stderr), exit_code, truncated, and optional full_output_path, full_output_error, wall_time_seconds. Older Pi versions without structured results raise on failure and report truncated=None on success.'
+      : piToolReturnsDescription(tool.name),
     requiresApproval,
     async execute(args, kwargs) {
       const context = options.getContext?.()
@@ -122,11 +129,14 @@ function wrapPiTool(tool: PiTool, requiresApproval: boolean, options: BridgeOpti
       try {
         if (context?.executeTool) {
           const outcome = await context.executeTool(tool.name, input, { signal: context.signal })
-          if (outcome.isError) throw new HostToolError(resultText(outcome.result), 'RuntimeError')
           result = outcome.result
+          if (structured) return shellResult(result, outcome.isError)
+          if (outcome.isError) throw new HostToolError(resultText(result), 'RuntimeError')
         } else {
           // No session dispatcher exists in older Pi or standalone bridge use.
           result = await tool.execute(`bridge-${tool.name}-${counter++}`, input, context?.signal)
+          if (structured) return shellResult(result, result.isError === true)
+          if (result.isError) throw new HostToolError(resultText(result), 'RuntimeError')
         }
       } catch (error) {
         if (error instanceof HostToolError) throw error
@@ -135,6 +145,26 @@ function wrapPiTool(tool: PiTool, requiresApproval: boolean, options: BridgeOpti
       return resultText(result)
     },
   }
+}
+
+/** Never guess an exit code from user-controlled command output or retry a command. */
+function shellResult(result: PiToolResult, isError: boolean): Record<string, unknown> {
+  const value = result.structuredContent
+  if (value && typeof value === 'object') {
+    const data = value as Record<string, unknown>
+    if (typeof data.output === 'string' && Number.isInteger(data.exit_code) &&
+        typeof data.truncated === 'boolean' && (!isError || data.exit_code !== 0)) {
+      return {
+        output: data.output, exit_code: data.exit_code, truncated: data.truncated,
+        ...(typeof data.full_output_path === 'string' ? { full_output_path: data.full_output_path } : {}),
+        ...(typeof data.full_output_error === 'string' ? { full_output_error: data.full_output_error } : {}),
+        ...(typeof data.wall_time_seconds === 'number' ? { wall_time_seconds: data.wall_time_seconds } : {}),
+      }
+    }
+  }
+  if (isError) throw new HostToolError(resultText(result), 'RuntimeError')
+  // An old standalone Pi can confirm success but has no reliable truncation metadata.
+  return { output: resultText(result), exit_code: 0, truncated: null }
 }
 
 function resultText(result: PiToolResult): string {

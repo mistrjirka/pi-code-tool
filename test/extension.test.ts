@@ -1,4 +1,8 @@
 import { gzipSync } from 'node:zlib'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Session } from '../src/core/session.js'
 import { decodeSessionState } from '../src/pi/state-codec.js'
 import { describe, expect, it } from 'vitest'
 import managedExtension, { APPROVAL_CHOICES, createPythonExtension } from '../src/pi/extension.js'
@@ -9,7 +13,7 @@ type AnyTool = {
   description: string
   execute: (
     id: string,
-    params: { code?: string; reset?: boolean; resume?: boolean; abandon?: boolean },
+    params: { code?: string; reset?: boolean; resume?: boolean; abandon?: boolean; output?: string; wait?: string; cancel?: string; offset?: number; limit?: number },
     signal?: AbortSignal,
     onUpdate?: (partial: unknown) => void,
     ctx?: unknown,
@@ -57,6 +61,66 @@ describe('python pi extension', () => {
     expect(tool.description).toMatch(/exist:[^\n]*\btime\b/)
   })
 
+  it('preloads common imports and allows normal Python variable reassignment across cells', async () => {
+    const { tool, handlers } = await loadExtension({ noBuiltins: true, bridgePiTools: false })
+    expect(tool.description).toContain('automatically import re, json, pathlib, os, math')
+    expect((await tool.execute('one', { code: 'p = "first"; assert re.findall("a", "banana") == ["a", "a", "a"]' })).details.status).toBe('ok')
+    const second = await tool.execute('two', { code: 'p = "second"; [p, json.loads("123"), str(Path("a")), math.sqrt(9), os.getcwd()]' })
+    expect(second.details.status, second.content[0].text).toBe('ok')
+    expect(second.content[0].text).toContain('["second",123,"a",3,"/"]')
+    handlers.get('session_start')![0]({}, { sessionManager: { getBranch: () => [
+      { type: 'message', message: { toolName: 'code', details: second.details } },
+    ] } })
+    expect((await tool.execute('three', { code: 'p = 10; p + 1' })).content[0].text).toBe('=> 11')
+  })
+
+  it('supports string and callable regex replacements and recursive read-only globbing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'code-defaults-'))
+    try {
+      await mkdir(join(root, 'sub'))
+      await writeFile(join(root, 'a.py'), 'a')
+      await writeFile(join(root, 'sub', 'b.py'), 'b')
+      await writeFile(join(root, 'sub', 'no.txt'), 'n')
+      const { tool } = await loadExtension({ root, noBuiltins: true, bridgePiTools: false })
+      const regex = await tool.execute('regex', { code: 'print(re_subn("a", "x", "banana", 2)); print(re_sub(r"a", lambda m: "X", "banana")); print(re_subn(re.compile("a"), "x", "banana"))' })
+      expect(regex.details.status, regex.content[0].text).toBe('ok')
+      expect(regex.content[0].text).toContain("('bxnxna', 2)")
+      expect(regex.content[0].text).toContain('bXnXnX')
+      expect(regex.content[0].text).toContain("('bxnxnx', 3)")
+      const glob = await tool.execute('glob', { code: '[str(p) for p in path_glob("/workspace", "**/*.py")]' })
+      expect(glob.details.status, glob.content[0].text).toBe('ok')
+      expect(glob.content[0].text).toBe('=> ["/workspace/a.py","/workspace/sub/b.py"]')
+      const escape = await tool.execute('escape', { code: 'open("/workspace/a.py", "w").write("bad")' })
+      expect(escape.details.status).toBe('error')
+      expect(escape.content[0].text).toMatch(/read-only/i)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
+  it('preserves old strict checkpoints, then enables defaults on explicit reset', async () => {
+    const old = new Session({ typeCheck: true })
+    await old.run('p = "first"; kept = 42')
+    const { tool, handlers } = await loadExtension({ noBuiltins: true, bridgePiTools: false })
+    handlers.get('session_start')![0]({}, { sessionManager: { getBranch: () => [
+      { type: 'message', message: { toolName: 'code', details: { state: old.dump() } } },
+    ] } })
+    expect((await tool.execute('old', { code: 'kept' })).content[0].text).toBe('=> 42')
+    const failure = await tool.execute('old-error', { code: 'p = "second"' })
+    expect(failure.details.status).toBe('error')
+    expect(failure.content[0].text).toContain('previous strict checker')
+    const fresh = await tool.execute('reset', { reset: true, code: 'p = "first"; json.loads("42")' })
+    expect(fresh.content[0].text).toBe('=> 42')
+    expect((await tool.execute('after', { code: 'p = "second"; p' })).content[0].text).toBe('=> "second"')
+  })
+
+  it('ignores inert execution placeholders but refuses real conflicting control IDs', async () => {
+    const { tool } = await loadExtension({ noBuiltins: true, bridgePiTools: false })
+    const ok = await tool.execute('p', { code: '2 + 2', output: '0', cancel: 'false', offset: 0, limit: 7168 })
+    expect(ok.content[0].text).toBe('=> 4')
+    const conflict = await tool.execute('p2', { code: 'raise AssertionError("must not run")', output: '12345678-1234-1234-1234-123456789abc' })
+    expect(conflict.details.status).toBe('error')
+    expect(conflict.content[0].text).toContain('do not combine')
+  })
+
   it('honors a custom tool name', async () => {
     const { tool } = await loadExtension({ toolName: 'python', noBuiltins: true })
     expect(tool.name).toBe('python')
@@ -68,7 +132,7 @@ describe('python pi extension', () => {
     // bridged pi tools, with mutating ones called out as approval-gated
     expect(tool.description).toContain('def grep(')
     expect(tool.description).toContain('def bash(')
-    expect(tool.description).toContain('bash/edit/write pause the script')
+    expect(tool.description).toContain('bash/edit/write/bash_result pause the script')
     // the read-only mount replaces read_file; bridged ls replaces list_files
     expect(tool.description).not.toContain('def read_file(')
     expect(tool.description).not.toContain('def list_files(')

@@ -77,6 +77,44 @@ describe('session-backed Python bridge', () => {
     expect(second).not.toContain('def read(file:')
   })
 
+  it('returns structured shell results, without rerunning or bypassing permissions', async () => {
+    const code = await load({ autoApprove: true })
+    const calls: string[] = []
+    const context: PiBridgeContext = {
+      tools: [bashTool],
+      executeTool: async (name) => {
+        calls.push(name)
+        return { isError: true, result: {
+          content: [{ type: 'text', text: 'not found\nCommand exited with code 1' }],
+          structuredContent: { output: 'not found', exit_code: 1, truncated: false, wall_time_seconds: 0.1 },
+        } }
+      },
+    }
+    const result = await code.execute('one', { code: 'r = bash_result("grep x file"); [r["exit_code"], r["output"], r["truncated"]]' }, undefined, undefined, context)
+    expect(result.details.status, result.content[0].text).toBe('ok')
+    expect(result.content[0].text).toBe('=> [1,"not found",false]')
+    expect(calls).toEqual(['bash'])
+    const error = await code.execute('two', { code: 'bash("grep x file")' }, undefined, undefined, context)
+    expect(error.details.status).toBe('error')
+    expect(error.content[0].text).toContain('Command exited with code 1')
+    expect(calls).toEqual(['bash', 'bash'])
+    expect(code.prepareLoadout!({ callable: [] }).descriptions.code).not.toContain('def bash_result(')
+    const blocked = await code.execute('three', { reset: true, code: 'bash_result("echo bad")' }, undefined, undefined, { ...context, tools: [] })
+    expect(blocked.details.status).toBe('error')
+    expect(calls).toHaveLength(2)
+  })
+
+  it('does not turn denied shell operations into successful structured results', async () => {
+    const code = await load({ autoApprove: true })
+    const context: PiBridgeContext = {
+      tools: [bashTool],
+      executeTool: async () => textResult('blocked by permission policy', true),
+    }
+    const result = await code.execute('deny', { code: 'bash_result("echo bad")' }, undefined, undefined, context)
+    expect(result.details.status).toBe('error')
+    expect(result.content[0].text).toContain('blocked by permission policy')
+  })
+
   it('uses the current schema for Python checking, positional mapping, and registered dispatch', async () => {
     const code = await load({ autoApprove: true })
     const controller = new AbortController()

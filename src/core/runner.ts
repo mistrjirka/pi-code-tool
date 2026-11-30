@@ -29,6 +29,8 @@ export interface CodeRunnerOptions {
   limits?: RunLimits
   /** Check registered tool/input types before executing code. Default true. */
   typeCheck?: boolean
+  /** Trusted interpreter setup for a new heap, before the first user cell. */
+  prelude?: string
 }
 
 /** Internal handoff between the runner and the persistent Session. */
@@ -49,10 +51,12 @@ export class CodeRunner {
   readonly registry: ToolRegistry
   private readonly limits: RunLimits
   private readonly typeCheck: boolean
+  private readonly prelude?: string
 
   constructor(options: CodeRunnerOptions = {}) {
     this.limits = options.limits ?? {}
     this.typeCheck = options.typeCheck ?? true
+    this.prelude = options.prelude
     this.registry = options.tools instanceof ToolRegistry
       ? options.tools
       : new ToolRegistry(options.tools)
@@ -220,6 +224,10 @@ export class CodeRunner {
               restoring = true
               await session.loadSession(initial.bytes)
               restoring = false
+            } else if (this.prelude) {
+              // No independent checkpoint: a failed first cell must leave an empty
+              // session and must not pin the initial callable-tool contract.
+              await session.feedRun(this.prelude, { printCallback: () => {} })
             }
             // Declarations only. They teach the persistent checker about newly
             // injected inputs without rewriting or executing the user's source.
