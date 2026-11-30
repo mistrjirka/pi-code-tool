@@ -100,12 +100,12 @@ function wrapPiTool(tool: PiTool, requiresApproval: boolean, options: BridgeOpti
   return {
     name: structured ? 'bash_result' : tool.name,
     get description() { return structured
-      ? 'Execute bash once and return output and exit status, including nonzero exits. Permission, abort and timeout errors still raise.'
+      ? 'Execute bash once and return output and exit status, including nonzero exits. Detached tasks return a task ID, not an exit code. Permission, abort and timeout errors still raise.'
       : firstSentences(currentTool().description) },
     get params() { return schemaToParams(currentTool().parameters) },
     returns: structured ? 'dict' : 'str',
     returnsDescription: structured
-      ? 'dict with output (combined stdout/stderr), exit_code, truncated, and optional full_output_path, full_output_error, wall_time_seconds. Older Pi versions without structured results raise on failure and report truncated=None on success.'
+      ? 'dict with output, exit_code (None until known), truncated, optional task_id, full_output_path, full_output_error, wall_time_seconds. Older Pi without structured results cannot provide an exact exit code.'
       : piToolReturnsDescription(tool.name),
     requiresApproval,
     async execute(args, kwargs) {
@@ -152,10 +152,13 @@ function shellResult(result: PiToolResult, isError: boolean): Record<string, unk
   const value = result.structuredContent
   if (value && typeof value === 'object') {
     const data = value as Record<string, unknown>
-    if (typeof data.output === 'string' && Number.isInteger(data.exit_code) &&
-        typeof data.truncated === 'boolean' && (!isError || data.exit_code !== 0)) {
+    const taskId = typeof data.task_id === 'string' && data.task_id ? data.task_id : undefined
+    const hasExit = Number.isInteger(data.exit_code)
+    if (typeof data.output === 'string' && typeof data.truncated === 'boolean' &&
+        ((hasExit && !taskId && (!isError || data.exit_code !== 0)) || (taskId && !isError && !hasExit))) {
       return {
-        output: data.output, exit_code: data.exit_code, truncated: data.truncated,
+        output: data.output, exit_code: hasExit ? data.exit_code : null, truncated: data.truncated,
+        ...(taskId ? { task_id: taskId } : {}),
         ...(typeof data.full_output_path === 'string' ? { full_output_path: data.full_output_path } : {}),
         ...(typeof data.full_output_error === 'string' ? { full_output_error: data.full_output_error } : {}),
         ...(typeof data.wall_time_seconds === 'number' ? { wall_time_seconds: data.wall_time_seconds } : {}),
@@ -163,8 +166,8 @@ function shellResult(result: PiToolResult, isError: boolean): Record<string, unk
     }
   }
   if (isError) throw new HostToolError(resultText(result), 'RuntimeError')
-  // An old standalone Pi can confirm success but has no reliable truncation metadata.
-  return { output: resultText(result), exit_code: 0, truncated: null }
+  // Without a structured result (older/custom Pi), do not invent an exit code.
+  return { output: resultText(result), exit_code: null, truncated: null }
 }
 
 function resultText(result: PiToolResult): string {

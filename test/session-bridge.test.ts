@@ -104,6 +104,26 @@ describe('session-backed Python bridge', () => {
     expect(calls).toHaveLength(2)
   })
 
+  it('does not treat a detached task or missing shell metadata as exit code zero', async () => {
+    const code = await load({ autoApprove: true })
+    let detached = true
+    const context: PiBridgeContext = {
+      tools: [bashTool],
+      executeTool: async () => detached ? {
+        isError: false, result: {
+          content: [{ type: 'text', text: 'Started background task' }],
+          structuredContent: { output: 'partial', task_id: 'task-1', truncated: false },
+        },
+      } : textResult('no structured result'),
+    }
+    const result = await code.execute('one', { code: 'r = bash_result("sleep 1", background=True); [r["task_id"], r["exit_code"]]' }, undefined, undefined, context)
+    expect(result.details.status, result.content[0].text).toBe('ok')
+    expect(result.content[0].text).toBe('=> ["task-1",null]')
+    detached = false
+    const missing = await code.execute('two', { code: 'bash_result("echo x")["exit_code"] is None' }, undefined, undefined, context)
+    expect(missing.content[0].text).toBe('=> true')
+  })
+
   it('does not turn denied shell operations into successful structured results', async () => {
     const code = await load({ autoApprove: true })
     const context: PiBridgeContext = {

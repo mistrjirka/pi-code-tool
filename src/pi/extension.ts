@@ -417,7 +417,7 @@ export function createPythonExtension(options: PythonExtensionOptions = {}) {
           ] : []),
         ] : []),
         ...(visibleRegistry.has('bash_result') ? [
-          'Use bash_result(command, timeout=...) when a nonzero exit is expected or you need the exact exit code, e.g. grep or tests. Inspect exit_code before treating output as success. Use bash() if nonzero exit should raise. Both call the same registered bash tool once. For an old checkpoint without bash_result, use bash and catch RuntimeError or reset if safe.',
+          'Use bash_result(command, timeout=...) when a nonzero exit is expected or you need the exact exit code, e.g. grep or tests. Inspect exit_code before treating output as success; None means no known exit code. If task_id is present, collect the detached task with the available background tools. Use bash() if nonzero exit should raise. Both call the same registered bash tool once. For an old checkpoint without bash_result, use bash and catch RuntimeError or reset if safe.',
         ] : []),
         'New user input may return a running cell id. Use wait=<id> to collect it without rerunning.',
         'After a script pauses for that input, use resume=true to continue or abandon=true to discard its remaining steps.',

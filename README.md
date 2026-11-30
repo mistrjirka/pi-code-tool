@@ -56,7 +56,7 @@ subject to the interpreter's actual capabilities. They also provide:
   (supports `*`, `?`, `**`; no bracket classes).
 - `bash_result(command, ...)` through the same Pi bash permission checks,
   returning structured output and exit status, even on nonzero exits.
-  Inspect `exit_code`; aborts, timeouts and policy failures still raise.
+  Inspect `exit_code`; `None` means it is unknown or the command is still running. Detached tasks return `task_id`. Aborts, timeouts and policy failures still raise.
 
 Static checking remains opt-in via `typeCheck: true`, and saved tools must
 include their own imports for portable validation. Existing native checkpoints
