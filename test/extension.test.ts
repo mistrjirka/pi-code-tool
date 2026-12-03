@@ -137,8 +137,9 @@ describe('python pi extension', () => {
     expect(tool.description).not.toContain('def read_file(')
     expect(tool.description).not.toContain('def list_files(')
     expect(tool.description).toContain('/workspace')
-    expect(tool.description).toContain('Helper-tool paths such as ls/find results')
-    expect(tool.description).toContain('write()/edit() helpers for derived file changes')
+    expect(tool.description).toContain('The /workspace path exists only inside Python')
+    expect(tool.description).toContain('write()/edit() helpers to change files')
+    expect(tool.description).toContain('edits=[{"oldText": "old text", "newText": "new text"}]')
     expect(tool.description).not.toContain('change real files with the regular edit/write tools')
   })
 
@@ -146,7 +147,7 @@ describe('python pi extension', () => {
     const { tool } = await loadExtension({ root: '/tmp', bridgePiTools: false })
     expect(tool.description).toContain('def list_files(')
     expect(tool.description).not.toContain('def bash(')
-    expect(tool.description).not.toContain('helpers for derived file changes')
+    expect(tool.description).not.toContain('helpers to change files')
   })
 
   it('runs bash through the managed default without requiring an RPC approval UI', async () => {
@@ -335,7 +336,7 @@ describe('python pi extension', () => {
     expect(tool.description).not.toContain('/workspace')
   })
 
-  it('teaches the derived-vs-authored write split only when the bridge is on', async () => {
+  it('teaches equivalent direct and Python file changes only when the bridge is on', async () => {
     const grab = async (options: Parameters<typeof createPythonExtension>[0]) => {
       const tools: { promptGuidelines?: string[] }[] = []
       await createPythonExtension({ toolStore: false, ...options })({
@@ -344,8 +345,8 @@ describe('python pi extension', () => {
       } as never)
       return tools[0].promptGuidelines!.join('\n')
     }
-    expect(await grab({ root: '/tmp' })).toContain('DERIVED content')
-    expect(await grab({ root: '/tmp', bridgePiTools: false })).not.toContain('DERIVED content')
+    expect(await grab({ root: '/tmp' })).toContain('Use direct edit/write tools or their available Python helpers')
+    expect(await grab({ root: '/tmp', bridgePiTools: false })).not.toContain('Use direct edit/write tools or their available Python helpers')
   })
 
   it('keeps helper availability in the current tool description', async () => {
