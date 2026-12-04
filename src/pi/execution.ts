@@ -98,7 +98,7 @@ export class CodeCell {
     })
   }
 
-  async wait(context: UserSteeringContext, signal?: AbortSignal): Promise<CodeResult | undefined> {
+  async wait(context: UserSteeringContext, signal?: AbortSignal, yieldOnSteering = false): Promise<CodeResult | undefined> {
     // The original tool call owns the streaming callback. A later wait has a new id.
     this.foreground = !this.detached
     let notify: () => void = () => {}
@@ -108,12 +108,12 @@ export class CodeCell {
         resolve(undefined)
       }
     })
-    const unsubscribe = context.onUserSteering?.(() => { this.waitReason = 'steering'; notify() })
+    const unsubscribe = yieldOnSteering ? context.onUserSteering?.(() => { this.waitReason = 'steering'; notify() }) : undefined
     const abort = () => { this.waitReason = 'aborted'; notify() }
     signal?.addEventListener('abort', abort, { once: true })
     try {
       // Subscribe before checking to avoid losing an input between those steps.
-      if (context.hasPendingUserSteering?.()) { this.waitReason = 'steering'; notify() }
+      if (yieldOnSteering && context.hasPendingUserSteering?.()) { this.waitReason = 'steering'; notify() }
       if (signal?.aborted) abort()
       const result = await Promise.race([this.promise, steering])
       if (result) return result

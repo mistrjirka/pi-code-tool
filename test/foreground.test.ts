@@ -36,7 +36,7 @@ function deferred<T>() {
   const promise = new Promise<T>((done) => { resolve = done })
   return { promise, resolve }
 }
-async function load(outputDirectory: string, tools: HostTool[] = [], bridgePiTools = false) {
+async function load(outputDirectory: string, tools: HostTool[] = [], bridgePiTools = false, legacyYield = true) {
   let tool!: TestTool
   let restore!: (event: unknown, context: unknown) => void
   let beforeSettle!: (event: unknown, context: unknown) => Promise<void> | void
@@ -51,6 +51,7 @@ async function load(outputDirectory: string, tools: HostTool[] = [], bridgePiToo
   }
   await createPythonExtension({
     outputDirectory, tools, toolStore: false, noBuiltins: true, bridgePiTools, autoApprove: true,
+    ...(legacyYield ? { yieldOnSteering: true } : {}),
   })({
     registerTool: (registered: TestTool) => { tool = registered },
     on: (name: string, handler: typeof beforeSettle) => {
@@ -76,6 +77,30 @@ function host(name: string, execute: HostTool['execute']): HostTool {
 }
 
 describe('foreground code yielding', () => {
+  it('keeps the default foreground cell running across user steering and completes all host calls', async () => {
+    const started = deferred<void>()
+    const release = deferred<string>()
+    let laterCalls = 0
+    const extension = await load(await directory(), [
+      host('first', () => { started.resolve(); return release.promise }),
+      host('later', () => { laterCalls++; return 'later' }),
+    ], false, false)
+    let finished = false
+    const executing = extension.run({ code: 'a = first()\nb = later()\n[a, b]' })
+      .then(result => { finished = true; return result })
+    await started.promise
+    extension.steer()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(finished).toBe(false)
+    expect(laterCalls).toBe(0)
+    expect(extension.listeners.size).toBe(0)
+    release.resolve('first')
+    const result = await executing
+    expect(result.details.status, result.content[0].text).toBe('ok')
+    expect(result.content[0].text).toContain('["first","later"]')
+    expect(laterCalls).toBe(1)
+  })
+
   it('returns before the running host call finishes, then checkpoints and resumes without repeating work', async () => {
     const started = deferred<void>()
     const release = deferred<string>()

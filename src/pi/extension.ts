@@ -147,6 +147,8 @@ export interface PythonExtensionOptions {
    * Default false.
    */
   autoApprove?: boolean
+  /** Explicit opt-in for standalone embedders using the old yielding contract. PiTTy never enables this. */
+  yieldOnSteering?: boolean
   /**
    * Directory for agent-saved tools, or false to disable saving.
    * Default: <root>/.pi/code-tools.
@@ -374,8 +376,8 @@ export function createPythonExtension(options: PythonExtensionOptions = {}) {
       if (context.signal?.aborted) cancel()
       let result: CodeResult | undefined
       try {
-        // Accepted steering releases this wait so a new user request can run.
-        result = await cell.wait(context, context.signal)
+        // Normal steering is queued by Pi; only explicit cancellation stops this wait.
+        result = await cell.wait(context, context.signal, options.yieldOnSteering === true)
       } finally {
         context.signal?.removeEventListener('abort', cancel)
       }
@@ -577,7 +579,7 @@ export function createPythonExtension(options: PythonExtensionOptions = {}) {
           let observation: string | undefined
           if (cell) {
             if (params.cancel !== undefined) cell.cancel()
-            const completed = await cell.wait(steering, signal)
+            const completed = await cell.wait(steering, signal, options.yieldOnSteering === true)
             if (!completed) return running(cell)
             result = completed
             observation = cell.observation
@@ -704,7 +706,7 @@ export function createPythonExtension(options: PythonExtensionOptions = {}) {
             mount: makeMount?.(),
             onApproval,
             maxStdoutBytes: OUTPUT_PREVIEW_BYTES,
-            shouldYield: () => execution.yieldRequested || (steering.hasPendingUserSteering?.() ?? false),
+            shouldYield: () => execution.yieldRequested || (options.yieldOnSteering === true && (steering.hasPendingUserSteering?.() ?? false)),
             onPrint: (text: string) => {
               capture.append(text)
               emit()
@@ -773,7 +775,7 @@ export function createPythonExtension(options: PythonExtensionOptions = {}) {
         }, publishCompletion)
         liveCells.set(cell.id, cell)
         pendingCellId = cell.id
-        const result = await cell.wait(steering, signal)
+        const result = await cell.wait(steering, signal, options.yieldOnSteering === true)
         if (!result) return running(cell)
         if (pendingCellId === cell.id) pendingCellId = undefined
         liveCells.delete(cell.id)
