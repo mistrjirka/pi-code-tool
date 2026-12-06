@@ -52,6 +52,11 @@ export interface UserSteeringContext {
   takeNestedToolCalls?(): { calls?: NestedCalls; usage?: ToolUsage } | undefined
 }
 
+// Give the original invocation's cooperative cancellation time to settle
+// nested tools and persist the actual result. An uncooperative host must not
+// block the agent indefinitely, and cancelling a later observer is different.
+const ABORT_SETTLEMENT_GRACE_MS = 2_000
+
 type CellRecord =
   | { version: 1; id: string; status: 'running'; state: string }
   | { version: 1; id: string; status: 'complete'; result: CodeResult; observation?: string }
@@ -75,12 +80,13 @@ export class CodeCell {
   constructor(
     directory: string,
     state: string,
-    signal: AbortSignal | undefined,
+    private readonly ownerSignal: AbortSignal | undefined,
     run: (cell: CodeCell) => Promise<CodeResult>,
     readonly publishCompletion?: (result: CodeResult) => void,
   ) {
     this.directory = directory
     this.state = state
+    const signal = ownerSignal
     const abort = () => this.controller.abort(signal?.reason)
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) abort()
@@ -109,7 +115,17 @@ export class CodeCell {
       }
     })
     const unsubscribe = yieldOnSteering ? context.onUserSteering?.(() => { this.waitReason = 'steering'; notify() }) : undefined
-    const abort = () => { this.waitReason = 'aborted'; notify() }
+    let abortTimer: ReturnType<typeof setTimeout> | undefined
+    const abort = () => {
+      this.waitReason = 'aborted'
+      if (!this.detached && signal === this.ownerSignal) {
+        // The constructor already propagates this signal to the cell. Keep
+        // the original result owner alive until that cancellation settles.
+        abortTimer ??= setTimeout(notify, ABORT_SETTLEMENT_GRACE_MS)
+      } else {
+        notify()
+      }
+    }
     signal?.addEventListener('abort', abort, { once: true })
     try {
       // Subscribe before checking to avoid losing an input between those steps.
@@ -122,6 +138,7 @@ export class CodeCell {
       return this.result
     } finally {
       this.foreground = false
+      if (abortTimer !== undefined) clearTimeout(abortTimer)
       unsubscribe?.()
       signal?.removeEventListener('abort', abort)
     }

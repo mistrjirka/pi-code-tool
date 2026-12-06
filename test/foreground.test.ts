@@ -1,9 +1,9 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPythonExtension } from '../src/pi/extension.js'
-import type { CodeResult, UserSteeringContext } from '../src/pi/execution.js'
+import { CodeCell, readCodeCell, type CodeResult, type UserSteeringContext } from '../src/pi/execution.js'
 import type { HostTool } from '../src/core/types.js'
 
 interface Params {
@@ -270,10 +270,36 @@ describe('foreground code yielding', () => {
     controller.abort()
     const result = await executing
     expect(aborted).toBe(true)
-    const final = result.details.cell ? await extension.run({ wait: result.details.cell.id }, context) : result
-    expect(final.details.status).toBe('error')
-    expect(final.content[0].text).toContain('aborted')
+    expect(result.details.status).toBe('error')
+    expect(result.content[0].text).toContain('aborted')
+    expect(result.details.cell).toBeUndefined()
+    expect((await extension.run({ code: '2' })).content[0].text).toBe('=> 2')
     expect(extension.listeners.size).toBe(0)
+  })
+
+  it('bounds the original cancellation wait without claiming an unconfirmed result', async () => {
+    const dir = await directory()
+    const release = deferred<CodeResult>()
+    const controller = new AbortController()
+    const cell = new CodeCell(dir, '', controller.signal, () => release.promise)
+    const result: CodeResult = { content: [{ type: 'text', text: 'aborted' }],
+      details: { status: 'error', state: '', calls: [] } }
+    vi.useFakeTimers()
+    try {
+      const waiting = cell.wait({}, controller.signal)
+      controller.abort()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await waiting).toBeUndefined()
+      expect(cell.controller.signal.aborted).toBe(true)
+      expect(readCodeCell(dir, cell.id).status).toBe('running')
+      release.resolve(result)
+      expect(await cell.promise).toEqual(result)
+      expect(readCodeCell(dir, cell.id).status).toBe('complete')
+    } finally {
+      release.resolve(result)
+      await cell.promise
+      vi.useRealTimers()
+    }
   })
 
   it('stops a later foreground wait without cancelling or replaying the background host call', async () => {
